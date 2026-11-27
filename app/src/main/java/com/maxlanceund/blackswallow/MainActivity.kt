@@ -78,7 +78,6 @@ fun BlackSwallowApp() {
     val context = LocalContext.current
     var hasAllFilesPermission by remember { mutableStateOf(false) }
     var currentComic by remember { mutableStateOf<File?>(null) }
-
     fun checkPermission() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             hasAllFilesPermission = Environment.isExternalStorageManager()
@@ -86,7 +85,6 @@ fun BlackSwallowApp() {
             hasAllFilesPermission = true
         }
     }
-
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -125,10 +123,8 @@ fun BlackSwallowApp() {
 fun BookshelfScreen(onComicClick: (File) -> Unit) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("BlackSwallowPrefs", Context.MODE_PRIVATE) }
-    
     var refreshTrigger by remember { mutableStateOf(0) }
     var selectedCategory by remember { mutableStateOf("全部") }
-    
     var comicToEdit by remember { mutableStateOf<ComicItem?>(null) }
     var showManagement by remember { mutableStateOf(false) }
     var newCategoryName by remember { mutableStateOf("") }
@@ -136,7 +132,8 @@ fun BookshelfScreen(onComicClick: (File) -> Unit) {
     val comicDir = remember { File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "BlackSwallow") }
     val jsonFile = remember { File(comicDir, "categories.json") }
 
-    // 读取 JSON 中的逻辑分类映射
+    val coverCache = remember { mutableMapOf<String, ByteArray?>() }
+
     val categoryMap = remember(refreshTrigger) {
         val map = mutableMapOf<String, String>()
         if (jsonFile.exists()) {
@@ -148,13 +145,11 @@ fun BookshelfScreen(onComicClick: (File) -> Unit) {
         map
     }
 
-    // 扫描物理文件，并结合 JSON 映射生成 ComicItem
     val allComics = remember(refreshTrigger) {
         val list = mutableListOf<ComicItem>()
         if (comicDir.exists() && comicDir.isDirectory) {
             comicDir.walkTopDown().sortedWith { a, b -> naturalCompare(a.name, b.name) }.forEach { file ->
                 if (file.isFile && (file.extension.lowercase() == "zip" || file.extension.lowercase() == "cbz")) {
-                    // 优先使用 JSON 里的逻辑分类，如果没有，默认"未分类"
                     val category = categoryMap[file.name] ?: "未分类"
                     list.add(ComicItem(file, category))
                 }
@@ -163,7 +158,6 @@ fun BookshelfScreen(onComicClick: (File) -> Unit) {
         list
     }
 
-    // 收集所有的分类标签（包含 JSON 里声明过的，和当前的物理文件分类）
     val allManageableCategories = remember(allComics, categoryMap) {
         val set = mutableSetOf<String>()
         set.add("未分类")
@@ -188,7 +182,6 @@ fun BookshelfScreen(onComicClick: (File) -> Unit) {
 
     val filteredComics = if (selectedCategory == "全部") allComics else allComics.filter { it.category == selectedCategory }
 
-    // 修改并保存分类的核心逻辑
     fun saveCategory(fileName: String, targetCategory: String) {
         val newMap = categoryMap.toMutableMap()
         newMap[fileName] = targetCategory
@@ -258,6 +251,17 @@ fun BookshelfScreen(onComicClick: (File) -> Unit) {
                 ) {
                     items(count = filteredComics.size) { index ->
                         val item = filteredComics[index]
+                        var coverBytes by remember { mutableStateOf<ByteArray?>(coverCache[item.file.path]) }
+
+                        LaunchedEffect(item.file.path) {
+                            if (!coverCache.containsKey(item.file.path)) {
+                                coverBytes = withContext(Dispatchers.IO) {
+                                    getFirstImageFromZip(item.file)
+                                }
+                                coverCache[item.file.path] = coverBytes
+                            }
+                        }
+
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             modifier = Modifier
@@ -267,10 +271,13 @@ fun BookshelfScreen(onComicClick: (File) -> Unit) {
                                 )
                         ) {
                             Box(modifier = Modifier.aspectRatio(0.7f).border(1.dp, Color.White).background(Color.Black)) {
-                                val coverData = remember(item.file.path) { getFirstImageFromZip(item.file) }
-                                if (coverData != null) {
+                                coverBytes?.let { bytes ->
                                     AsyncImage(
-                                        model = ImageRequest.Builder(LocalContext.current).data(coverData).crossfade(true).size(300).build(),
+                                        model = ImageRequest.Builder(LocalContext.current)
+                                            .data(bytes)
+                                            .crossfade(true)
+                                            .size(300)
+                                            .build(),
                                         contentDescription = null,
                                         contentScale = ContentScale.Crop,
                                         modifier = Modifier.fillMaxSize()
@@ -278,14 +285,20 @@ fun BookshelfScreen(onComicClick: (File) -> Unit) {
                                 }
                             }
                             Spacer(modifier = Modifier.height(8.dp))
-                            Text(item.file.nameWithoutExtension, color = Color.White, fontFamily = FontFamily.Serif, fontSize = 12.sp, maxLines = 1, textAlign = TextAlign.Center)
+                            Text(
+                                item.file.nameWithoutExtension,
+                                color = Color.White,
+                                fontFamily = FontFamily.Serif,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                textAlign = TextAlign.Center
+                            )
                         }
                     }
                 }
             }
         }
 
-        // 逻辑分类弹窗
         if (comicToEdit != null) {
             Dialog(onDismissRequest = { comicToEdit = null }) {
                 Column(
@@ -298,8 +311,6 @@ fun BookshelfScreen(onComicClick: (File) -> Unit) {
                 ) {
                     Text("设置分类", color = Color.White, fontFamily = FontFamily.Serif, fontSize = 16.sp)
                     Spacer(modifier = Modifier.height(16.dp))
-
-                    // 渲染现有的分类
                     allManageableCategories.forEach { cat ->
                         Box(
                             modifier = Modifier
@@ -314,13 +325,9 @@ fun BookshelfScreen(onComicClick: (File) -> Unit) {
                             Text(cat, color = if (comicToEdit?.category == cat) Color.White else Color.Gray, fontFamily = FontFamily.Serif)
                         }
                     }
-
-                    // 极简分隔线
                     Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(Color.DarkGray).padding(vertical = 12.dp))
-                    
                     Text("新建分类", color = Color.Gray, fontFamily = FontFamily.Serif, fontSize = 12.sp)
                     Spacer(modifier = Modifier.height(8.dp))
-                    
                     BasicTextField(
                         value = newCategoryName,
                         onValueChange = { newCategoryName = it },
@@ -352,7 +359,6 @@ fun BookshelfScreen(onComicClick: (File) -> Unit) {
             }
         }
 
-        // 分类管理弹窗
         if (showManagement) {
             Dialog(onDismissRequest = { showManagement = false }) {
                 Column(
@@ -367,7 +373,6 @@ fun BookshelfScreen(onComicClick: (File) -> Unit) {
                 ) {
                     Text("分类管理", color = Color.White, fontFamily = FontFamily.Serif, fontSize = 16.sp)
                     Spacer(modifier = Modifier.height(16.dp))
-
                     allManageableCategories.forEach { cat ->
                         val isVisible = prefs.getBoolean("cat_visible_$cat", true)
                         Row(
@@ -384,7 +389,7 @@ fun BookshelfScreen(onComicClick: (File) -> Unit) {
                                     .clickable {
                                         val newVisible = !isVisible
                                         prefs.edit().putBoolean("cat_visible_$cat", newVisible).apply()
-                                        refreshTrigger++ 
+                                        refreshTrigger++
                                     }
                                     .padding(horizontal = 8.dp, vertical = 4.dp)
                             ) {
@@ -397,7 +402,6 @@ fun BookshelfScreen(onComicClick: (File) -> Unit) {
                             }
                         }
                     }
-                    
                     Spacer(modifier = Modifier.height(24.dp))
                     Box(
                         modifier = Modifier
@@ -419,10 +423,8 @@ fun ReaderScreen(file: File, onBack: () -> Unit) {
     val imageEntries = remember(file.path) { getAllImagesFromZip(file) }
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("BlackSwallowPrefs", Context.MODE_PRIVATE) }
-    
     var readMode by remember { mutableStateOf(if (prefs.getString("read_mode", "SEAMLESS") == "GAP") ReadMode.VERTICAL_GAP else ReadMode.VERTICAL_SEAMLESS) }
     var isFullScreen by remember { mutableStateOf(prefs.getBoolean("full_screen", true)) }
-
     DisposableEffect(isFullScreen) {
         val window = (context as ComponentActivity).window
         val controller = WindowCompat.getInsetsController(window, window.decorView)
